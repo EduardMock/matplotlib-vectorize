@@ -1,39 +1,48 @@
-"""figsync: open a matplotlib figure in VectorCraft and carry hand edits back into the plot script.
+"""figsync: edit a matplotlib figure by hand in a vector editor and sync the edits back into the plot script.
 
-Import figsync before the figure is built (it records which source line made each artist), then, after the figure is
-built and before it is saved, one line:
+Import figsync before you make the figure (figsync records the source line of each artist). After you make the
+figure and before you save it, add one line:
 
     figsync.attach(fig, HERE / "my-figure")
 
-- plain run: applies <stem>.edits.json (next to the script) if it exists, nothing else.
-- run with --edit (--edit=<stem name> when a script builds several figures): also writes figures/<stem>.vectorcraft
-  (texts stay live type, every artist a named object, hidden ones as hidden objects), opens it in VectorCraft and
-  starts a watcher. Each Ctrl+S in VectorCraft rewrites <stem>.edits.json and redraws the figure, so the PDF/PNG
-  follow within seconds; warnings pop up as desktop notifications (or a small window).
-  FIGSYNC_NOGUI=1: no watcher, no GUI.
+- A plain run applies the edit file <stem>.edits.json (next to the plot script) if it exists. It does nothing more.
+- A run with --edit (--edit=<stem name> when the plot script makes more than one figure) also writes the document
+  for the vector editor, opens it and starts a watcher. In the document, text stays live text, and each artist is
+  one named object. Hidden objects are hidden objects in the document.
+- Each save in the vector editor writes the edit file and draws the figure again. The PDF and PNG update some
+  seconds later. Warnings show as desktop messages (or a small window) and in figures/<stem>.figsync.log.
+- FIGSYNC_NOGUI=1: figsync writes the document only. It does not start the watcher or open the editor.
 
-What syncs, per named object (offsets in points, x right, y down; one table PROPS for the paint):
-- the exact affine of each object (fitted on its points; text from its matrix), split into move, rotation and
-  uniform scale, applied about the object's anchor: texts (rotation about their alignment point, font size),
-  annotations (the leader is redrawn to the data point), patches, lines, collections, images; legends and whole
-  panels move only (a warning for their rotation or scale);
-- text content, colour; fill, stroke (with their opacity) and stroke width of patches, lines, collections, text boxes
-  (<name>.bbox) and annotation arrows (<name>.arrow); hidden or deleted objects, and hidden ones shown again;
-- objects drawn new in VectorCraft (text, lines, arrows, shapes, duplicates): overlays new<k> in figure points.
-A retyped text or a hand-set colour holds only while the script still gives the value it was made on: when the
-script's value changes, the script wins and the edit is dropped (with a warning).
-Not synced (a warning, nothing lost): moves of unnamed pieces (single tick labels), reshaped paths, shear and
-non-uniform scale (applied as rotation + uniform scale), retyped mathtext, recolouring part of a collection, images
-and gradients drawn new.
+Vector editors (attach(editor=...), else FIGSYNC_EDITOR, else the first one found):
+- vectorcraft: figures/<stem>.vectorcraft, read through vectorcraft-cli.
+- inkscape: figures/<stem>.svg, opened in Inkscape. figsync parses the saved SVG.
+- svg: figures/<stem>.svg for any SVG editor that keeps the element ids. figsync does not open an editor.
+The two read routes give the same node structure. Thus one diff serves all editors.
 
-Names: panels after their letter (panel-a) or ax<i>; inside, each artist after the source line that made it and a
-counter per line (panel-a.plot_figure:3f2a91:2, the line's code hashed, so lines inserted elsewhere
-rename nothing); .title, .xlabel, .ylabel, .legend; fig.* for figure-level artists. A gid the script set (no dot)
-wins. Each edit stores the text it was made on; when a text's name changes, the edit follows its text. Index names
-of older edits.json (ax0.t3) are migrated on the first run.
+What syncs, for each named object (offsets in points, x to the right, y down; the table PROPS has the paint):
+- The exact affine transformation of each object. figsync fits it on the points of the object (for text: on the
+  text matrix) and splits it into move, rotation and uniform scale. figsync applies them about the anchor of the
+  object: texts turn about their alignment point, annotations keep the leader on the data point. Patches, lines,
+  collections and images get an affine transformation. Legends and whole panels move only (with a warning).
+- Text content and text colour. Fill, stroke (with opacity) and stroke width of patches, lines, collections, text
+  boxes (<name>.bbox) and annotation arrows (<name>.arrow). Hidden and deleted objects, and hidden objects shown again.
+- New objects (text, lines, arrows, shapes, duplicates): overlays new<k> in figure points.
+Conflict rule: a retyped text or a colour set by hand stays only while the plot script makes the value that the
+user changed. When the value of the plot script changes, the plot script wins. figsync removes the edit and shows
+a warning.
+figsync does not sync these changes (it shows a warning, the document keeps them): the move of unnamed pieces (one
+tick label), paths with a changed shape, shear and non-uniform scale (applied as rotation and uniform scale),
+retyped mathtext, a colour change of part of a collection, new images and gradients, and text in a frame.
+
+Names: panels after their panel letter (panel-a), else ax<i>. Inside a panel, each artist has the name of the source
+line that makes it and a counter for each line (panel-a.plot_figure:3f2a91:2). figsync hashes the code of the line,
+thus lines added at a different place change no names. Other names: .title, .xlabel, .ylabel, .legend, and fig.*
+for artists of the figure. A gid that the plot script sets (without a dot) has priority. Each edit keeps the text
+that it was made on. When the name of a text changes, the edit follows the text. figsync changes the index names
+of an older edit file (ax0.t3) on the first run.
 
 CLI: python figsync.py pull <state.json>   (one pull by hand)
-     python figsync.py watch <state.json>  (what --edit starts)
+     python figsync.py watch <state.json>  (the watcher that --edit starts)
 """
 from __future__ import annotations
 
@@ -53,15 +62,26 @@ import time
 
 import numpy as np
 
-# Environment (all optional):
-#   VECTORCRAFT_CLI  vectorcraft-cli executable or wrapper (default: vectorcraft-cli on PATH)
-#   FIGSYNC_OPEN     command that opens a file in the VectorCraft GUI, the file is appended
-#                    (default: vectorcraft on PATH, next to vectorcraft-cli)
-#   FIGSYNC_NOTIFY   command that shows a message, called with title and body (default: notify-send, else a Tk window)
-#   FIGSYNC_NOGUI=1  export only: no watcher, no GUI (tests)
+# Environment variables (all optional):
+#   FIGSYNC_EDITOR   vectorcraft | inkscape | svg. The default is vectorcraft if its CLI is found, else inkscape if
+#                    it is on PATH, else svg (figsync writes the SVG, the user opens it in an editor).
+#   VECTORCRAFT_CLI  the vectorcraft-cli executable or a wrapper (default: vectorcraft-cli on PATH).
+#   FIGSYNC_OPEN     the command that opens the document in the editor. figsync adds the file name.
+#   FIGSYNC_NOTIFY   the command that shows a message, with title and body (default: notify-send, else a Tk window).
+#   FIGSYNC_NOGUI=1  write the document only: no watcher, no editor (for tests).
 VC = os.environ.get("VECTORCRAFT_CLI") or shutil.which("vectorcraft-cli") or "vectorcraft-cli"
-OPEN = os.environ.get("FIGSYNC_OPEN") or shutil.which("vectorcraft") or str(pathlib.Path(VC).with_name("vectorcraft"))
-TOL = 0.01         # pt; VectorCraft coordinates are exact (a no-op save moves nothing by more than 1e-9 pt)
+
+
+def _editor(editor=None):
+    """(name, document suffix, open command or None) of the chosen editor backend."""
+    e = (editor or os.environ.get("FIGSYNC_EDITOR") or
+         ("vectorcraft" if shutil.which(VC) else "inkscape" if shutil.which("inkscape") else "svg")).lower()
+    if e not in ("vectorcraft", "inkscape", "svg"):
+        raise ValueError(f"figsync: unknown editor {e!r} (vectorcraft, inkscape or svg)")
+    default = {"vectorcraft": shutil.which("vectorcraft") or str(pathlib.Path(VC).with_name("vectorcraft")),
+               "inkscape": shutil.which("inkscape") or "inkscape", "svg": None}[e]
+    return e, ".vectorcraft" if e == "vectorcraft" else ".svg", os.environ.get("FIGSYNC_OPEN") or default
+TOL = 0.01         # pt; the coordinates of a save are exact (a save without changes moves no point by more than 1e-9 pt)
 ROT_TOL = 0.01     # deg
 SCALE_TOL = 1e-4   # relative
 SHEAR_TOL = 1e-3   # relative misfit of a rotation + uniform scale
@@ -387,7 +407,7 @@ def _affine(fig, a, d, rot, scale, at):
     from matplotlib.collections import Collection
     from matplotlib.transforms import Affine2D, ScaledTranslation
     x, y = at[0] / 72, fig.get_size_inches()[1] - at[1] / 72                   # inches from the bottom left
-    # display -> about `at` -> turn and scale (both commute with the dpi scaling) -> back, moved; follows any savefig dpi
+    # display -> about `at` -> turn and scale (they commute with the dpi scale) -> back and move; correct at each dpi
     t = ScaledTranslation(-x, -y, fig.dpi_scale_trans) + Affine2D().rotate_deg(rot).scale(scale) + \
         ScaledTranslation(x + d[0] / 72, y - d[1] / 72, fig.dpi_scale_trans)
     if isinstance(a, Collection) and len(a.get_offsets()):
@@ -462,8 +482,8 @@ def apply(fig, edits, names):
              and n.rsplit(".", 1)[1] not in ("title", "xlabel", "ylabel")}   # those follow their axes at draw
     fix = {}
     if panels:
-        # In VectorCraft a panel group moves everything drawn in it. A text placed partly in the coordinates of
-        # another axes (panel letters) moves differently in matplotlib: measure and set it right.
+        # In the vector editor, a panel group moves all objects in it. In matplotlib, a text with a position partly
+        # in the coordinates of a different axes (a panel letter) moves differently. Measure it and correct it.
         before = {n: _anchor(fig, a, renderer) for n, a in texts.items()}
         for n, e in panels.items():
             _move(fig, names[n], e.get("dx", 0.0), e.get("dy", 0.0), renderer)
@@ -546,6 +566,316 @@ def read(vcin, pre=(), export=()):
     for i, n in nodes.items():
         n["geo"] = geo.get(i, {})
     return nodes
+
+
+# ---------------------------------------------------------------- SVG side (Inkscape and any editor that keeps ids)
+# The saved SVG is turned into the node structure VectorCraft reports (kinds, geo, paint), with every nested
+# transform composed into page points, so the diff below serves both editors.
+SVG_NS, XLINK = "http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"
+DRAWN = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "use", "text", "image"}
+UNITS = {"pt": 1.0, "px": 0.75, "in": 72.0, "mm": 72 / 25.4, "cm": 72 / 2.54, "pc": 12.0, "": 0.75}
+NAMED = {"black": "#000000", "white": "#ffffff", "red": "#ff0000", "green": "#008000", "blue": "#0000ff",
+         "yellow": "#ffff00", "gray": "#808080", "grey": "#808080", "orange": "#ffa500", "none": "none"}
+
+
+def _tag(el):
+    return el.tag.rsplit("}", 1)[-1]
+
+
+def _num(v, default=0.0):
+    m = re.match(r"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([a-z%]*)", v or "")
+    return (float(m.group(1)), m.group(2)) if m else (default, "")
+
+
+def _matrix(spec):
+    """An SVG transform attribute as a 3x3 matrix (all six functions, composed left to right)."""
+    M = np.eye(3)
+    for fn, args in re.findall(r"(\w+)\s*\(([^)]*)\)", spec or ""):
+        a = [float(x) for x in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", args)]
+        T = np.eye(3)
+        if fn == "matrix":
+            T[:2] = np.array(a[:6]).reshape(3, 2).T
+        elif fn == "translate":
+            T[:2, 2] = [a[0], a[1] if len(a) > 1 else 0]
+        elif fn == "scale":
+            T[0, 0], T[1, 1] = a[0], a[1] if len(a) > 1 else a[0]
+        elif fn == "rotate":
+            t = np.radians(a[0])
+            R = np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+            c = a[1:3] if len(a) >= 3 else [0, 0]
+            T = np.array([[1, 0, c[0]], [0, 1, c[1]], [0, 0, 1]]) @ R @ np.array([[1, 0, -c[0]], [0, 1, -c[1]], [0, 0, 1]])
+        elif fn == "skewX":
+            T[0, 1] = np.tan(np.radians(a[0]))
+        elif fn == "skewY":
+            T[1, 0] = np.tan(np.radians(a[0]))
+        M = M @ T
+    return M
+
+
+def _style(el):
+    st = {k.strip(): v.strip() for k, v in (x.split(":", 1) for x in el.get("style", "").split(";") if ":" in x)}
+    for k in ("fill", "stroke", "stroke-width", "opacity", "fill-opacity", "stroke-opacity", "display", "visibility",
+              "font-size", "font-family", "font-weight", "font-style", "text-anchor", "marker-start", "marker-end",
+              "stroke-linecap", "stroke-linejoin", "stroke-dasharray"):
+        if el.get(k) is not None and k not in st:
+            st[k] = el.get(k)
+    return st
+
+
+def _svg_paint(v, opacity):
+    """An SVG colour as a VectorCraft paint (type none / solid rgb); gradients and patterns as their own type."""
+    v = (v or "none").strip().lower()
+    v = NAMED.get(v, v)
+    if v == "none":
+        return {"type": "none"}
+    if v.startswith("url("):
+        return {"type": "gradient"}
+    m = re.fullmatch(r"rgba?\(([^)]*)\)", v)
+    if m:
+        p = [x.strip() for x in m.group(1).split(",")]
+        rgb = [float(x[:-1]) / 100 if x.endswith("%") else float(x) / 255 for x in p[:3]]
+        opacity *= float(p[3]) if len(p) > 3 else 1
+    elif re.fullmatch(r"#[0-9a-f]{3}|#[0-9a-f]{6}", v):
+        h = v[1:] if len(v) == 7 else "".join(c * 2 for c in v[1:])
+        rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    else:
+        return {"type": "unknown"}
+    return {"type": "solid", "color": dict(zip("rgb", rgb), model="rgb"), "_opacity": opacity}
+
+
+def _path_d(d):
+    """Path data (every command, absolute or relative) as subpaths of anchors {p, in?, out?} (VectorCraft's form)."""
+    toks = re.findall(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", d or "")
+    subs, cur, pos, start, last_c, cmd, i = [], None, np.zeros(2), np.zeros(2), None, None, 0
+    n_args = {"m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7, "z": 0}
+    while i < len(toks):
+        if toks[i].isalpha():
+            cmd, i = toks[i], i + 1
+        k = n_args[cmd.lower()]
+        a = [float(x) for x in toks[i:i + k]]
+        i += k
+        rel = cmd.islower()
+        c = cmd.lower()
+        base = pos if rel else np.zeros(2)
+        if c == "z":
+            if cur:
+                cur["closed"] = True
+            pos, last_c = start.copy(), None
+            if i < len(toks) and not toks[i].isalpha():
+                break                                   # numbers after z: malformed, keep what was read
+            continue
+        if c == "m":
+            pos = base + a[:2]
+            start = pos.copy()
+            cur = {"anchors": [{"p": list(pos)}], "closed": False}
+            subs.append(cur)
+            cmd = "l" if rel else "L"                   # further pairs are lines
+            last_c = None
+            continue
+        if cur is None:
+            cur = {"anchors": [{"p": list(pos)}], "closed": False}
+            subs.append(cur)
+        if c in "lht":
+            q = base + (a if c in "lt" else ([a[0], 0] if c == "h" else [0, a[0]]))
+            if c == "h" and not rel:
+                q = np.array([a[0], pos[1]])
+            if c == "v" and not rel:
+                q = np.array([pos[0], a[0]])
+            cur["anchors"].append({"p": list(q)})
+            pos, last_c = q, None
+        elif c == "v":
+            q = np.array([pos[0], a[0]]) if not rel else pos + [0, a[0]]
+            cur["anchors"].append({"p": list(q)})
+            pos, last_c = q, None
+        elif c in "cs":
+            if c == "c":
+                c1, c2, q = base + a[0:2], base + a[2:4], base + a[4:6]
+            else:
+                c1 = 2 * pos - last_c if last_c is not None else pos.copy()
+                c2, q = base + a[0:2], base + a[2:4]
+            cur["anchors"][-1]["out"] = list(c1)
+            cur["anchors"].append({"p": list(q), "in": list(c2)})
+            pos, last_c = q, c2
+        elif c == "q":                                  # quadratic as cubic
+            qc, q = base + a[0:2], base + a[2:4]
+            cur["anchors"][-1]["out"] = list(pos + 2 / 3 * (qc - pos))
+            cur["anchors"].append({"p": list(q), "in": list(q + 2 / 3 * (qc - q))})
+            pos, last_c = q, None
+        elif c == "a":                                  # arc: its end point (the shape between is not kept)
+            q = base + a[5:7]
+            cur["anchors"].append({"p": list(q)})
+            pos, last_c = q, None
+    for sp in subs:                                     # one form for "... L start z" and "... z"
+        an = sp["anchors"]
+        while sp["closed"] and len(an) > 1 and np.allclose(an[-1]["p"], an[0]["p"], atol=1e-6) and "in" not in an[-1]:
+            an.pop()
+    return subs
+
+
+def _shape(el, tag):
+    """Subpaths of a basic shape (rect, circle, ellipse, line, polyline, polygon) in its own coordinates."""
+    g = lambda k: _num(el.get(k))[0]
+    if tag == "rect":
+        x, y, w, h = g("x"), g("y"), g("width"), g("height")
+        pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+        return [{"anchors": [{"p": p} for p in pts], "closed": True}]
+    if tag in ("circle", "ellipse"):
+        cx, cy = g("cx"), g("cy")
+        rx = g("r") if tag == "circle" else g("rx")
+        ry = g("r") if tag == "circle" else g("ry")
+        k = 0.5522847498
+        P = [[cx + rx, cy], [cx, cy + ry], [cx - rx, cy], [cx, cy - ry]]
+        T = [[0, ry], [-rx, 0], [0, -ry], [rx, 0]]
+        return [{"anchors": [{"p": p, "in": [p[0] - k * t[0], p[1] - k * t[1]], "out": [p[0] + k * t[0], p[1] + k * t[1]]}
+                             for p, t in zip(P, T)], "closed": True}]
+    if tag == "line":
+        return [{"anchors": [{"p": [g("x1"), g("y1")]}, {"p": [g("x2"), g("y2")]}], "closed": False}]
+    v = [float(x) for x in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("points", ""))]
+    return [{"anchors": [{"p": v[i:i + 2]} for i in range(0, len(v) - 1, 2)], "closed": tag == "polygon"}]
+
+
+def _map(subs, M):
+    def f(p):
+        return list(map(float, (M @ [p[0], p[1], 1])[:2]))
+    return [{"anchors": [{k: f(v) for k, v in an.items()} for an in sp["anchors"]], "closed": sp["closed"]}
+            for sp in subs]
+
+
+def read_svg(path):
+    """A saved SVG as {id: node} in VectorCraft's form: kind, name (the element id), parent, shown, bounds, text and
+    geo (path anchors, text matrix and runs, paint) in page points, every nested transform composed."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    vb = [float(x) for x in re.split(r"[\s,]+", root.get("viewBox", "").strip()) if x]
+    w, wu = _num(root.get("width"), None)
+    h, hu = _num(root.get("height"), None)
+    M0 = np.eye(3)
+    if len(vb) == 4 and w and h:                       # user units -> points
+        M0 = np.diag([w * UNITS.get(wu, 1) / vb[2], h * UNITS.get(hu, 1) / vb[3], 1]) @ \
+            np.array([[1, 0, -vb[0]], [0, 1, -vb[1]], [0, 0, 1]])
+    defs = {el.get("id"): el for el in root.iter() if el.get("id")}
+    nodes, count = {}, [0]
+    inherit = ("fill", "stroke", "stroke-width", "font-size", "font-family", "font-weight", "font-style",
+               "text-anchor", "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin")
+
+    def paint(st, M, op):
+        s = float(np.sqrt(abs(np.linalg.det(M[:2, :2]))))
+        items = []
+        for k in ("fill", "stroke"):
+            p = _svg_paint(st.get(k, "black" if k == "fill" else "none"), op * float(st.get(f"{k}-opacity", 1)))
+            it = {"kind": k, "paint": p, "opacity": p.pop("_opacity", 1.0)}
+            if k == "stroke":
+                it.update(width=_num(st.get("stroke-width", "1"))[0] * s, cap=st.get("stroke-linecap", "butt"),
+                          join=st.get("stroke-linejoin", "miter"), start_arrow="url(" in st.get("marker-start", ""),
+                          end_arrow="url(" in st.get("marker-end", ""))
+            if p["type"] != "none":
+                items.append(it)
+        return {"items": items}
+
+    def walk(el, parent, M, st, op, shown):
+        tag = _tag(el)
+        if tag in ("flowRoot", "foreignObject") and parent is not None:    # a node: a new one gets a warning
+            i = el.get("id") or f"_{count[0]}"
+            count[0] += 1
+            nodes[i] = {"id": i, "name": el.get("id"), "kind": "Path", "visible": True, "parent": parent,
+                        "shown": shown, "children": [], "fill": "None", "stroke": "None",
+                        "bounds": {"x": 0, "y": 0, "width": 0, "height": 0}, "geo": {"id": i, "kind": {"type": tag}}}
+            nodes[parent]["children"].append(nodes[i])
+            return
+        if tag not in DRAWN | {"g", "a", "switch", "svg"} or tag == "svg" and parent is not None:
+            return
+        own = _style(el)
+        st = {**{k: v for k, v in st.items() if k in inherit}, **own}
+        if own.get("font-size") and own["font-size"].endswith("%"):
+            st["font-size"] = str(_num(st.get("font-size", "12"))[0])
+        M = M @ _matrix(el.get("transform"))
+        op = op * float(own.get("opacity", 1))
+        vis = own.get("display") != "none" and own.get("visibility") not in ("hidden", "collapse")
+        i = el.get("id") or f"_{count[0]}"
+        count[0] += 1
+        n = {"id": i, "name": el.get("id"), "visible": vis, "parent": parent, "shown": shown and vis, "children": []}
+        nodes[i] = n
+        if parent is not None:
+            nodes[parent]["children"].append(n)
+        if tag in ("g", "a", "switch", "svg"):
+            n["kind"], n["geo"] = ("Layer" if tag == "svg" else "Group"), {"id": i, "kind": {"type": "group", "children": []}}
+            for c in el:
+                walk(c, i, M, st, op, n["shown"])
+            n["geo"]["kind"]["children"] = [nodes[c["id"]]["geo"] for c in n["children"]]
+            return
+        if tag == "text":
+            spans = [t for t in el.iter() if _tag(t) == "tspan"]
+            first = next((t for t in spans if t.get("x") is not None), el)
+            sst = {**st, **(_style(spans[0]) if spans else {})}
+            x, y = _num(first.get("x"))[0], _num(first.get("y"))[0]
+            lines = [("".join(t.itertext())) for t in spans if t.get("{http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd}role") == "line"]
+            text = "\n".join(lines) if lines else "".join(el.itertext())
+            X = M @ np.array([[1, 0, x], [0, 1, y], [0, 0, 1]])
+            fam = sst.get("font-family", "sans-serif").split(",")[0].strip().strip("'\"")
+            sty = ("Bold " if sst.get("font-weight") in ("bold", "700", "800", "900") else "") + \
+                  ("Italic" if sst.get("font-style") in ("italic", "oblique") else "")
+            fill = _svg_paint(sst.get("fill", "black"), 1.0)
+            fill.pop("_opacity", None)
+            n.update(kind="Type", text=text)
+            n["geo"] = {"id": i, "kind": {"type": "text", "xf": [X[0, 0], X[1, 0], X[0, 1], X[1, 1], X[0, 2], X[1, 2]],
+                                          "para": {"justify": {"middle": "Center", "end": "Right"}.get(
+                                              sst.get("text-anchor"), "Left")},
+                                          "runs": [{"text": text, "style": {"size": _num(sst.get("font-size", "12"))[0],
+                                                                            "font_family": fam,
+                                                                            "font_style": sty.strip() or "Regular",
+                                                                            "fill": fill}}]},
+                        "appearance": {"items": []}}
+            pts = [[X[0, 2], X[1, 2]]]
+        elif tag == "image":
+            g = lambda k: _num(el.get(k))[0]
+            X = M @ np.array([[1, 0, g("x")], [0, 1, g("y")], [0, 0, 1]])
+            n["kind"] = "Image"
+            n["geo"] = {"id": i, "kind": {"type": "image", "width": g("width"), "height": g("height"),
+                                          "xf": [X[0, 0], X[1, 0], X[0, 1], X[1, 1], X[0, 2], X[1, 2]]}}
+            pts = [[X[0, 2], X[1, 2]]]
+        else:
+            if tag == "use":
+                ref = defs.get((el.get(f"{{{XLINK}}}href") or el.get("href") or "#")[1:])
+                Mu = M @ np.array([[1, 0, _num(el.get("x"))[0]], [0, 1, _num(el.get("y"))[0]], [0, 0, 1]])
+                if ref is None:
+                    return
+                Mu = Mu @ _matrix(ref.get("transform"))
+                st = {**st, **{k: v for k, v in _style(ref).items() if k not in own}}
+                subs = _map(_path_d(ref.get("d")) if _tag(ref) == "path" else _shape(ref, _tag(ref)), Mu)
+            else:
+                subs = _map(_path_d(el.get("d")) if tag == "path" else _shape(el, tag), M)
+            n["kind"] = "Path"
+            n["geo"] = {"id": i, "kind": {"type": "path", "path": {"subpaths": subs}}, "appearance": paint(st, M, op)}
+            if st.get("stroke-dasharray") and st["stroke-dasharray"] != "none":
+                for it in n["geo"]["appearance"]["items"]:
+                    if it["kind"] == "stroke":
+                        it["dash"] = [_num(x)[0] for x in re.split(r"[\s,]+", st["stroke-dasharray"].strip())]
+            pts = [an["p"] for sp in subs for an in sp["anchors"]]
+        n["fill"], n["stroke"] = _leaf_paint(n)[:2] if n["kind"] == "Path" else ("None", "None")
+        P = np.array(pts or [[0, 0]], float)
+        n["bounds"] = {"x": P[:, 0].min(), "y": P[:, 1].min(), "width": np.ptp(P[:, 0]), "height": np.ptp(P[:, 1])}
+
+    walk(root, None, M0, {}, 1.0, True)
+    return nodes
+
+
+def _svg_prepare(svg):
+    """Give every drawn element of the exported SVG an id, so an editor keeps each leaf's identity across saves."""
+    import xml.etree.ElementTree as ET
+    ET.register_namespace("", SVG_NS)
+    ET.register_namespace("xlink", XLINK)
+    tree = ET.parse(svg)
+    k = 0
+    for el in tree.getroot().iter():
+        if _tag(el) in DRAWN | {"g"} and not el.get("id"):
+            el.set("id", f"fs{k}")
+            k += 1
+    tree.write(svg, xml_declaration=True, encoding="utf-8")
+
+
+def read_doc(path):
+    """The saved document as nodes: an SVG is parsed here, anything else read through vectorcraft-cli."""
+    return read_svg(path) if str(path).endswith(".svg") else read(path)
 
 
 def _leaves(nodes, i):
@@ -676,7 +1006,7 @@ def reference(nodes, names, anchors, orig):
             "text" if isinstance(a, Text) else "paint"
         r = {"id": i, "kind": kind, "leaves": _leaves(nodes, i)}
         if not r["leaves"]:
-            continue                                    # draws nothing (empty line, no data)
+            continue                                    # draws nothing (an empty line, no data)
         if kind != "frame":
             r["sig"], r["orig"] = _sig(a), orig.get(name, {})
         if name in anchors:
@@ -775,7 +1105,7 @@ def _new_specs(g, warn):
 
 def _new_roots(nodes, known):
     """Topmost objects drawn new; a new group around exported objects (Group in the GUI) is looked into."""
-    old = set()                                        # exported objects and everything that holds one
+    old = set()                                        # exported objects and all objects that contain one
     for i in known:
         while i in nodes and i not in old:
             old.add(i)
@@ -896,7 +1226,7 @@ def diff(st, nodes):
 def pull(state_file):
     t0 = time.time()
     st = json.loads(pathlib.Path(state_file).read_text())
-    nodes = read(st["vcfile"])
+    nodes = read_doc(st["vcfile"])
     t1 = time.time()
     edits, warns = diff(st, nodes)
     pathlib.Path(st["edits"]).write_text(json.dumps(edits, indent=1, sort_keys=True) + "\n")
@@ -991,7 +1321,7 @@ def watch(state_file, poll=0.25):
                 lines = warns + msgs
                 notify(f"figsync: {'synced' if ok else 'script FAILED'} {len(edits)} edits"
                        + (f", {len(lines)} warnings" if lines else ""), lines or ["PDF/PNG updated"])
-        except Exception as exc:                # keep watching
+        except Exception as exc:                # the watcher continues
             say(f"{exc}")
             if gui:
                 notify("figsync warning", [str(exc)])
@@ -1028,7 +1358,7 @@ def _patch_svg(svg, hidden, frames):
     svg.write_text(s)
 
 
-def attach(fig, stem, edit=None, copies=()):
+def attach(fig, stem, edit=None, copies=(), editor=None):
     """Name every artist, apply <stem>.edits.json; with --edit (or --edit=<stem name>, or edit=True) open the figure
     in VectorCraft. copies: (output, destination) pairs copied after the script ends, when the output changed."""
     import atexit
@@ -1067,9 +1397,10 @@ def attach(fig, stem, edit=None, copies=()):
         return names
     t1 = time.time()
     import matplotlib
-    svg, vcfile, state = (work / f"{stem.name}.{x}" for x in ("figsync.svg", "vectorcraft", "figsync.json"))
+    editor, suffix, opener = _editor(editor)
+    svg, vcfile, state = (work / f"{stem.name}{x}" for x in (".figsync.svg", suffix, ".figsync.json"))
     if vcfile.exists():                                     # objects figsync cannot carry back stay in this copy
-        shutil.copy2(vcfile, vcfile.with_suffix(".prev.vectorcraft"))
+        shutil.copy2(vcfile, vcfile.with_suffix(".prev" + suffix))
     hidden = [n for n, e in base.items() if e.get("hidden") and n in names]
     frames = []
     for n, a in names.items():                              # each panel's frame: how the whole panel moved
@@ -1087,10 +1418,15 @@ def attach(fig, stem, edit=None, copies=()):
         f.remove()
     _patch_svg(svg, hidden, [f.get_gid() for f in frames])
     t2 = time.time()
-    fonts = [{"command": "text.replaceFont", "params": {"from": {"family": f, "style": a}, "to": {"family": f, "style": b}}}
-             for f, a, b in FONTS]
-    nodes = read(svg, pre=fonts, export=["--export", str(vcfile)])   # one round trip: import, tree, save
-    svg.unlink()
+    if editor == "vectorcraft":
+        fonts = [{"command": "text.replaceFont", "params": {"from": {"family": f, "style": a},
+                                                            "to": {"family": f, "style": b}}} for f, a, b in FONTS]
+        nodes = read(svg, pre=fonts, export=["--export", str(vcfile)])   # one round trip: import, tree, save
+        svg.unlink()
+    else:                                                   # the SVG itself is the document
+        _svg_prepare(svg)
+        svg.replace(vcfile)
+        nodes = read_svg(vcfile)
     ref = reference(nodes, names, anchors, orig)
     for f in frames:
         del names[f.get_gid()]
@@ -1116,7 +1452,7 @@ def attach(fig, stem, edit=None, copies=()):
     write_state()
     atexit.register(write_state)                            # again at the end, with the saves recorded
     msg = f"{len(ref)} named objects in {vcfile} (attach {t1 - t0:.2f} s, svg {t2 - t1:.2f} s, " \
-          f"VectorCraft {time.time() - t2:.2f} s)"
+          f"{editor} document {time.time() - t2:.2f} s)"
     if os.environ.get("FIGSYNC_NOGUI"):            # tests: no watcher, no GUI; run `figsync.py pull` by hand
         say(msg)
         return names
@@ -1140,10 +1476,11 @@ def attach(fig, stem, edit=None, copies=()):
             p = subprocess.Popen(watcher, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
         pidf.write_text(str(p.pid))
         unit = f"pid {p.pid}"
-    subprocess.Popen([*__import__("shlex").split(OPEN), str(vcfile)], stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
-    say(f"{msg}; edit it in VectorCraft, Ctrl+S writes {edits_file.name} and redraws "
-        f"(log figures/{stem.name}.figsync.log, watcher unit {unit})")
+    if opener:
+        subprocess.Popen([*__import__("shlex").split(opener), str(vcfile)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    say(f"{msg}; {'edit it in ' + editor if opener else 'open it in your SVG editor (keep ids, save as SVG)'}, "
+        f"each save writes {edits_file.name} and redraws (log figures/{stem.name}.figsync.log, watcher {unit})")
     return names
 
 

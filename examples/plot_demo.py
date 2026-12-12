@@ -1,4 +1,4 @@
-"""Demo: a two-panel figure with labelled clusters. Run `python plot_demo.py --edit` to edit it in VectorCraft."""
+"""Demo: a figure with two panels and labelled clusters. Run `python plot_demo.py --edit` to edit it in a vector editor."""
 import pathlib
 import sys
 
@@ -7,7 +7,7 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
-import figsync  # noqa: E402  (import before building the figure: it records which line made each artist)
+import figsync  # noqa: E402  (import figsync before you make the figure: it records the line that makes each artist)
 
 if "--edit" not in sys.argv:
     matplotlib.use("Agg")

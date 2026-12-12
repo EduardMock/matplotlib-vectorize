@@ -53,7 +53,7 @@ python plot_my_figure.py --edit    # opens the vector editor; each save updates 
 python plot_my_figure.py           # applies my-figure.edits.json, for example after the data changed
 ```
 
-Try it with `examples/plot_demo.py`.
+Try it with `examples/plot_demo.py`. The code is `skills/matplotlib-vectorize/scripts/figsync.py`.
 
 ## What syncs
 
@@ -107,14 +107,21 @@ matplotlib Inkscape round trip, edit matplotlib SVG in Inkscape.
 
 ## Agent skill
 
-`SKILL.md` is a skill for coding agents (Claude Code, Codex, Cursor, OpenCode and others). Install it with the
-[skills](https://skills.sh) command:
+The skill `skills/matplotlib-vectorize/` tells coding agents (Claude Code, Codex, Cursor, OpenCode and others) how to
+use figsync. Install it with the [skills](https://skills.sh) command:
 
 ```bash
 npx skills add EduardMock/matplotlib-vectorize
 ```
 
-You can also put the repository in the skills folder of the agent.
+You can also copy `skills/matplotlib-vectorize/` into the skills folder of the agent.
+
+```
+skills/matplotlib-vectorize/
+├── SKILL.md              start here: setup, edit session, rules
+├── references/           editors, sync rules, tests (the agent loads them when necessary)
+└── scripts/figsync.py    the code (one file)
+```
 
 ## License
 

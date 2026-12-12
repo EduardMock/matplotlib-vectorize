@@ -6,7 +6,7 @@ import matplotlib
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "scripts"))
+sys.path.insert(0, str(HERE.parent / "skills" / "matplotlib-vectorize" / "scripts"))
 import figsync  # noqa: E402  (import figsync before you make the figure: it records the line that makes each artist)
 
 if "--edit" not in sys.argv:

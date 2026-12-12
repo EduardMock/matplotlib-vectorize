@@ -4,6 +4,10 @@
 
 Edit a matplotlib figure by hand in a vector editor and keep the Python script as the source.
 
+Move, rotate, scale, recolour and retype labels, annotations, legends and whole panels with the mouse, draw arrows and
+notes, and every change is synced back into the plot script: a reproducible, deterministic round trip between
+matplotlib and a vector graphics editor (SVG), for publication figures, papers and slides.
+
 `figsync` opens the figure in VectorCraft (the vector editor of ArtCraft) with live text and every artist a
 named object. You move, turn, scale, recolour or retype labels and draw notes or arrows, then press Ctrl+S. The
 edits are written to `<stem>.edits.json` next to the script, and the script applies them on every run. The figure
@@ -57,6 +61,18 @@ on artists created in loops whose length can change.
 - Optional: systemd user session (the watcher survives the shell), `notify-send` for notifications.
 
 `FIGSYNC_NOGUI=1` exports without opening the GUI or the watcher, for tests.
+
+## When to use it
+
+- You want to fix overlapping labels or annotations by dragging them, not by tuning `xytext` offsets.
+- You polish a publication figure in a vector editor but need the changes to survive the next data update.
+- You want to add arrows, notes or highlights by hand and keep them in the reproducible pipeline.
+- You tried interactive tools such as Pylustrator or the matplotlib Qt figure options and need a full vector editor.
+- A coding agent (Claude Code, Codex, Cursor and others) builds the figure and you do the final layout by hand.
+
+Related search terms: matplotlib GUI editor, edit matplotlib figure interactively, drag labels in matplotlib, move
+annotations with the mouse, matplotlib to editable SVG, round trip SVG to Python, sync vector edits back to code,
+hand-edited figure reproducible, Illustrator or Inkscape edits into the plot script, figure layout tool for papers.
 
 ## Agent skill
 

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="128" alt="matplotlib-vectorize logo"></p>
+
 # matplotlib-vectorize
 
 Edit a matplotlib figure by hand in a vector editor and keep the Python script as the source.

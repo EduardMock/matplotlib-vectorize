@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#1f3b5c"/>
+  <!-- axes -->
+  <path d="M56 52 V196 H204" fill="none" stroke="#9fb3c8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- data points -->
+  <circle cx="84" cy="164" r="10" fill="#56B4E9"/>
+  <circle cx="112" cy="132" r="10" fill="#56B4E9"/>
+  <circle cx="168" cy="98" r="10" fill="#56B4E9"/>
+  <!-- the plotted curve as an editable vector path -->
+  <path d="M72 176 C 104 150, 112 98, 140 96 S 180 70, 200 60" fill="none" stroke="#E69F00" stroke-width="10" stroke-linecap="round"/>
+  <!-- bezier handle on the anchor -->
+  <line x1="112" y1="98" x2="168" y2="94" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="112" cy="98" r="7" fill="#ffffff"/>
+  <circle cx="168" cy="94" r="7" fill="#ffffff"/>
+  <rect x="129" y="85" width="22" height="22" rx="3" fill="#1f3b5c" stroke="#ffffff" stroke-width="5"/>
+</svg>
